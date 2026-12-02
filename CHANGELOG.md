@@ -2,6 +2,11 @@
 
 All notable changes to Docling RTX. Install time on a fresh pod: **about 12 minutes**, mostly downloading CUDA PyTorch and Docling's models. Updating reruns the installer, which reuses everything already downloaded: `cd ~/docling-rtx && git pull && ./docling-setup.sh install`.
 
+## 1.4.5 (2026-12-02): fix blank output with the vlm engine
+
+- **Fixed: the `vlm` engine (granite-docling on vLLM) wrote empty files.** granite-docling's output is made of tags (`<text>`, `<loc_…>`), which are special tokens, and vLLM strips special tokens unless told not to. The converter now asks vLLM to keep them (`skip_special_tokens: false`), as the model card does.
+- **A document that comes out completely empty is now reported as failed** (`name.error.json` with the reason) instead of being written as a blank file that looks done.
+
 ## 1.4.4 (2026-11-28): Markdown by default
 
 - **New installs write Markdown (`name.md`)** instead of JSON. Markdown is what agents read best: about 8× fewer tokens than JSON, with headings, lists, tables and code intact. JSON (page numbers, exact table cells, positions) is one tick away in the drop-folder menu, or `WATCH_FORMATS="md json"` at install. Existing installs keep the formats they chose.

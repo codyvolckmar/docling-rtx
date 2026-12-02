@@ -270,7 +270,10 @@ def _build_converter(a, progress=None):
                      f"(or use --engine standard / --engine local).")
         engine = ApiVlmEngineOptions(
             engine_type=VlmEngineType.API, url=a.server, timeout=a.timeout, concurrency=a.batch,
-            params={"model": a.model})
+            # Keep granite-docling's tags: its output IS tags (<text>, <loc_..>), which are special tokens, and vLLM
+            # strips special tokens by default, which leaves Docling an empty page (blank .md). The model card sets
+            # this too; Docling's preset only does for in-process transformers.
+            params={"model": a.model, "skip_special_tokens": False, "include_stop_str_in_output": True})
         vlm = VlmConvertOptions.from_preset("granite_docling", engine_options=engine)
         settings.perf.page_batch_size = a.batch   # keep enough pages in flight to fill the server
         opts = VlmPipelineOptions(vlm_options=vlm, enable_remote_services=True, accelerator_options=accel)
@@ -407,6 +410,18 @@ def convert_items(conv, todo, out, a, formats, progress):
             progress.done(name, "failed", 0, time.time() - t0, "; ".join(errors) or status)
             continue
         doc = res.document
+        n_pages = len(res.pages) if res.pages else doc.num_pages()
+        if n_pages and not (doc.texts or doc.tables or doc.pictures):   # a whole document with nothing in it
+            failed += 1
+            why = ("no content came out of any page" + (
+                " (the VLM server returned nothing usable: check 'docling-rtx logs', or use the standard engine)"
+                if a.engine == "vlm" else ""))
+            print(f"  FAIL  {name}: {why}", flush=True)
+            report = {"source": str(src), "status": "failure", "errors": [why],
+                      "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+            write_atomic(err_path, lambda p: p.write_text(json.dumps(report, indent=2), encoding="utf-8"))
+            progress.done(name, "failed", 0, time.time() - t0, why)
+            continue
         for f in formats:
             ext, write = WRITERS[f]
             if a.images and f in ("md", "html", "json"):
