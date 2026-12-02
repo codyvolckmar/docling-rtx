@@ -35,7 +35,7 @@
 #   DOCLING_GPU="RTX 4090:24564:575.64"   pretend this GPU (name:MB:driver), for --dry-run previews
 set -euo pipefail
 
-VERSION=1.5.0
+VERSION=1.5.1
 # Vision models (VLM_MODEL): granite-docling v2 (IBM, Nov 2026: far more accurate, reads pictures, LaTeX, handwriting,
 # multilingual) in 2B and 500M, or the original 258M. v2 on vLLM needs vLLM's nightly build until a release has it.
 vlm_repo() {      # $1 = v2-2b | v2-500m | 258m
@@ -138,7 +138,7 @@ gpu_util() {      # share of VRAM vLLM takes
 vllm_model() {   # the model the vLLM server runs (auto: 2B when its GPU share holds it, else 500M; 258M on old drivers)
   detect_gpu
   if [ "$VLM_MODEL" != auto ]; then echo "$VLM_MODEL"; return; fi
-  if [ "${DRIVER%%.*}" -lt 580 ] 2>/dev/null; then echo 258m; return; fi   # vLLM nightly's PyTorch needs driver 580+
+  if [ "${DRIVER%%.*}" -lt 590 ] 2>/dev/null; then echo 258m; return; fi   # vLLM nightly ships CUDA 13.1+ GPU code: driver 580 (CUDA 13.0) fails with "PTX ... unsupported toolchain"
   local share; share=$(awk -v u="$(gpu_util)" -v m="${GPU_MB:-0}" 'BEGIN{print int(u*m)}')
   if [ "$share" -ge 11000 ]; then echo v2-2b; else echo v2-500m; fi   # 2B: ~6 GB of weights + cache and activations
 }
@@ -740,7 +740,7 @@ menu_settings() {
       { [ -z "$v" ] || valid_port "$v"; } && WEB_PUBLIC_PORT=$v
   fi
   v=$(wt --title "Vision model" --radiolist "Model for the vlm and local engines (now: $VLM_MODEL):" 14 78 4 \
-      auto "v2 2B when it fits, else v2 500M (258M on drivers < 580 with vLLM)" "$([ "$VLM_MODEL" = auto ] && echo ON || echo OFF)" \
+      auto "v2 2B when it fits, else v2 500M (258M on drivers < 590 with vLLM)" "$([ "$VLM_MODEL" = auto ] && echo ON || echo OFF)" \
       v2-2b "granite-docling v2 2B: most accurate (~6 GB VRAM)" "$([ "$VLM_MODEL" = v2-2b ] && echo ON || echo OFF)" \
       v2-500m "granite-docling v2 500M: lighter and faster" "$([ "$VLM_MODEL" = v2-500m ] && echo ON || echo OFF)" \
       258m "granite-docling 258M: the original (stable vLLM)" "$([ "$VLM_MODEL" = 258m ] && echo ON || echo OFF)") && VLM_MODEL=$v

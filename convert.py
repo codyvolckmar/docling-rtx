@@ -244,6 +244,44 @@ def page_count(src):
         return 0
 
 
+def looped_pages(doc):
+    """Pages where a vision model got stuck in a loop: the same text (20+ characters) at least 5 times, making up a
+    quarter or more of that page's text items. A generative model can do this on dense small print; the rest of such
+    a page is lost, because the model never got past the loop."""
+    import collections
+    per_page = collections.defaultdict(list)
+    for item in doc.texts:
+        for prov in getattr(item, "prov", None) or []:
+            per_page[prov.page_no].append(" ".join((item.text or "").split()))
+    looped = []
+    for page, texts in per_page.items():
+        counts = collections.Counter(t for t in texts if len(t) >= 20)
+        if counts and (top := counts.most_common(1)[0][1]) >= 5 and top >= 0.25 * len(texts):
+            looped.append(page)
+    return sorted(looped)
+
+
+_standard = {}
+
+
+def standard_converter(a):
+    """The standard engine, built once when a vision-model result needs replacing. On the GPU if there's room next to
+    vLLM (4 GB free), else on the CPU: slower, but it can't run the card out of memory."""
+    if "conv" not in _standard:
+        import argparse as _ap
+        device = "cpu"
+        try:
+            import torch
+            if a.device != "cpu" and torch.cuda.is_available() and torch.cuda.mem_get_info()[0] >= 4 * 2**30:
+                device = "cuda"
+        except Exception:
+            pass
+        b = _ap.Namespace(**{**vars(a), "engine": "standard", "device": device})
+        _standard["conv"], _ = _build_converter(b)
+        print(f"        (standard engine ready on the {device.upper()})", flush=True)
+    return _standard["conv"]
+
+
 def build_converter(a, progress=None):
     conv, opts = _build_converter(a, progress)
     if progress is not None:
@@ -444,6 +482,18 @@ def convert_items(conv, todo, out, a, formats, progress):
             progress.done(name, "failed", 0, time.time() - t0, "; ".join(errors) or status)
             continue
         doc = res.document
+        if a.engine in ("vlm", "local") and not isinstance(src, str) and src.suffix.lower() == ".pdf":
+            loops = looped_pages(doc)
+            if loops:   # the vision model looped: convert this PDF again with the standard engine
+                print(f"  ...   {name}: the vision model looped on page{'s' if len(loops) > 1 else ''} "
+                      f"{', '.join(map(str, loops))}; converting it with the standard engine instead", flush=True)
+                try:
+                    res2 = standard_converter(a).convert(src, raises_on_error=False)
+                    if res2.status in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
+                        res, doc = res2, res2.document
+                except Exception as e:
+                    print(f"        standard engine failed too ({type(e).__name__}: {e}); keeping the vision result",
+                          flush=True)
         n_pages = len(res.pages) if res.pages else doc.num_pages()
         if n_pages and not (doc.texts or doc.tables or doc.pictures):   # a whole document with nothing in it
             failed += 1

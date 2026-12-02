@@ -80,7 +80,7 @@ Each document prints `ok`, `PART` (some pages failed) or `FAIL` with the reason.
 | `--engine` | What runs | Use it for |
 |---|---|---|
 | `standard` (default) | Docling's layout, TableFormer and OCR models on the GPU | Born-digital PDFs, Office files, HTML. Most accurate tables, and fastest when the PDF already has a text layer. |
-| `vlm` | granite-docling **v2** (2B or 500M, by VRAM; `VLM_MODEL` to choose) on the vLLM server, installed on first use (`docling-rtx start`, or pick `vlm` in menu 3). Each page image becomes DocLang: text, tables, LaTeX formulas, code, and pictures with the text inside them | Scans, photos of pages, equations, code, handwriting, non-English pages, odd layouts. Needs vLLM nightly and driver 580+ (older drivers get the original 258M). |
+| `vlm` | granite-docling **v2** (2B or 500M, by VRAM; `VLM_MODEL` to choose) on the vLLM server, installed on first use (`docling-rtx start`, or pick `vlm` in menu 3). Each page image becomes DocLang: text, tables, LaTeX formulas, code, and pictures with the text inside them | Scans, photos of pages, equations, code, handwriting, non-English pages, odd layouts. Needs vLLM nightly and a driver newer than 580 (590+); on driver 580 and older, `auto` uses the original 258M, and the `local` engine runs v2 instead. |
 | `local` | granite-docling v2 loaded in-process (transformers): 2B with 10 GB+ of VRAM, else 500M | No server running, or occasional scans. Same model, no vLLM install. |
 
 If you're unsure, run both on a few typical files and compare the Markdown:

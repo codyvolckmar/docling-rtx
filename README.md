@@ -92,7 +92,7 @@ Settings live in `~/.docling-rtx/config.env`, editable from the menu (Settings a
 | Drop folder | The `docling-watch` service: `~/docling/inbox` → `~/docling/outbox`. |
 | Web page | `docling-web` (Python standard library only) on `127.0.0.1:8080`, plus `docling-tunnel` (cloudflared) for the public link. |
 | Warm-up | A one-line test conversion that downloads Docling's models, so your first document starts right away. |
-| VLM engine | Only when used: vLLM in its own venv plus granite-docling v2 (2B or 500M, chosen by VRAM), sized to your card. v2 needs vLLM's nightly build and NVIDIA driver 580+. On older drivers the original 258M runs on stable vLLM. It listens on `127.0.0.1:8000` only. |
+| VLM engine | Only when used: vLLM in its own venv plus granite-docling v2 (2B or 500M, chosen by VRAM), sized to your card. v2 on vLLM needs its nightly build and an NVIDIA driver newer than 580 (590+): with driver 580, vLLM nightly fails with "PTX … unsupported toolchain". On those drivers `auto` serves the original 258M on stable vLLM; for v2 there, use the `local` engine (in-process). It listens on `127.0.0.1:8000` only. |
 | Services | systemd units where systemd runs. Otherwise background processes with a restart loop, brought back at login. |
 
 </details>

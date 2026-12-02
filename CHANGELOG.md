@@ -2,6 +2,11 @@
 
 All notable changes to Docling RTX. Install time on a fresh pod: **about 12 minutes**, mostly downloading CUDA PyTorch and Docling's models. Updating reruns the installer, which reuses everything already downloaded: `cd ~/docling-rtx && git pull && ./docling-setup.sh install`.
 
+## 1.5.1 (2026-12-02): loop guard, driver fix for v2 on vLLM
+
+- **Loop guard for the vision engines.** If the vision model gets stuck repeating itself on a page (the same text 5+ times, a quarter or more of the page), the document is converted again with the standard engine, and the log says which page looped. Before, a fund factsheet's page 2 came out as one sentence pair repeated 65 times, with the rest of the page missing. The fallback runs on the GPU when there's room next to vLLM, otherwise on the CPU.
+- **v2 on vLLM now requires a driver newer than 580 (590+).** vLLM's nightly build ships CUDA 13.1+ GPU code, and driver 580 (CUDA 13.0) fails at start with "the provided PTX was compiled with an unsupported toolchain". With `auto`, those drivers get the original 258M on stable vLLM. For v2 on them, use the `local` engine.
+
 ## 1.5.0 (2026-12-02): granite-docling v2
 
 - **The vision engines use IBM's new [granite-docling v2](https://huggingface.co/ibm-granite/granite-docling-v2-2b)** (Nov 2026), in 2B or 500M. Per IBM's model card, the text error rate falls from 23.3% (the previous 258M) to 4.2%. It also reads pictures (type, caption and the text inside them), writes formulas in LaTeX, and handles handwriting and non-English pages far better.
