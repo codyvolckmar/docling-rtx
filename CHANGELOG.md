@@ -2,6 +2,14 @@
 
 All notable changes to Docling RTX. Install time on a fresh pod: **about 12 minutes**, mostly downloading CUDA PyTorch and Docling's models. Updating reruns the installer, which reuses everything already downloaded: `cd ~/docling-rtx && git pull && ./docling-setup.sh install`.
 
+## 1.5.0 (2026-12-02): granite-docling v2
+
+- **The vision engines use IBM's new [granite-docling v2](https://huggingface.co/ibm-granite/granite-docling-v2-2b)** (Nov 2026), in 2B or 500M. Per IBM's model card, the text error rate falls from 23.3% (the previous 258M) to 4.2%. It also reads pictures (type, caption and the text inside them), writes formulas in LaTeX, and handles handwriting and non-English pages far better.
+- **`VLM_MODEL=auto | v2-2b | v2-500m | 258m`:** at install, or in the menu under Settings. `auto` picks the 2B when it fits (vLLM's GPU share of 11 GB or more; 10 GB of VRAM in-process), else the 500M.
+- **`local` engine (in-process):** v2 via Docling 2.156's presets, with stable packages. The installer now requires `docling>=2.156` and `transformers>=5.23`.
+- **`vlm` engine (vLLM):** v2 runs on vLLM's nightly build, since no stable vLLM release supports it yet. It's served with the model card's settings: 32K context and MTP speculative decoding. Pods with NVIDIA drivers older than 580 stay on the original 258M with stable vLLM.
+- **The converter asks the vLLM server which model it runs** and uses the matching Docling preset. When the chosen model changes, `install` restarts a vLLM that is still running the old one.
+
 ## 1.4.5 (2026-12-02): fix blank output with the vlm engine
 
 - **Fixed: the `vlm` engine (granite-docling on vLLM) wrote empty files.** granite-docling's output is made of tags (`<text>`, `<loc_…>`), which are special tokens, and vLLM strips special tokens unless told not to. The converter now asks vLLM to keep them (`skip_special_tokens: false`), as the model card does.

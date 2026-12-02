@@ -21,7 +21,7 @@ No `curl`? `wget -qO- https://raw.githubusercontent.com/codyvolckmar/docling-rtx
 - 🌍 **Public link out of the box:** a free Cloudflare tunnel gives the page an `https://….trycloudflare.com` address, protected by a key. No account and no open port, so it works on rented pods that expose nothing.
 - 🤖 **Markdown for AI agents:** every document becomes compact Markdown, with headings, lists, tables and code in reading order, which is what LLMs read best. Optionally you also get **JSON** (a [DoclingDocument](https://docling-project.github.io/docling/concepts/docling_document/)) with page numbers, exact table cells and positions, for citations and programs. Files are written atomically, so an agent never reads half a file. Failures write `name.error.json` with the reason.
 - 📂 **Drop folder too:** copy files into `~/docling/inbox`, and Markdown appears in `~/docling/outbox`. It's the same pipeline as the web page.
-- ⚡ **GPU-accelerated:** [Docling](https://github.com/docling-project/docling)'s layout, table and OCR models on CUDA. Optionally, IBM's [granite-docling-258M](https://huggingface.co/ibm-granite/granite-docling-258M) vision model on vLLM for scans, formulas and code.
+- ⚡ **GPU-accelerated:** [Docling](https://github.com/docling-project/docling)'s layout, table and OCR models on CUDA. For scans, maths, handwriting and non-English pages, switch to IBM's new **[granite-docling v2](https://huggingface.co/ibm-granite/granite-docling-v2-2b)** vision model (2B or 500M; IBM reports 4.2% text error vs 23.3% for the previous 258M), in-process or on vLLM.
 - 📊 **Live CPU / RAM / GPU / VRAM widget,** measured against your pod's real limits, plus a badge showing whether the converter runs on GPU or CPU.
 - 🧰 **Made for rented GPU pods:** it picks the PyTorch build from your driver (525+), sizes everything to your VRAM, and runs without systemd. Services restart if they crash and come back after a reboot. Custom ports work, and Vast.ai and RunPod port mappings are detected.
 - 📑 **Reads everything Docling reads:** PDF, DOCX, PPTX, XLSX, CSV, HTML, Markdown, EPUB, images (OCR), email, LaTeX, XML and more.
@@ -36,7 +36,8 @@ Put options in front of `bash` in the one-liner, e.g. `curl -fsSL …/install.sh
 | `WEB_TUNNEL=0` | No public link: reach the page through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 …`, then http://localhost:8080). |
 | `WEB_PORT=40123` | The port the page listens on (your provider may assign one). |
 | `WEB_PUBLIC=1` | Also listen on all interfaces, for a direct `http://IP:PORT/?token=…` link on providers that expose ports. |
-| `WATCH_ENGINE=vlm` | Use the granite-docling vision model for everything. vLLM is installed (~12 GB more). Best for scans. |
+| `WATCH_ENGINE=vlm` | Use the granite-docling v2 vision model on vLLM for everything (vLLM's nightly build is installed, ~12 GB more). Best for scans, maths and handwriting. |
+| `VLM_MODEL=v2-2b` | Vision model: `auto` (2B when it fits, else 500M), `v2-2b`, `v2-500m`, or `258m` (the original, on stable vLLM). |
 | `WITH_VLM=1` | Install vLLM up front but keep the standard engine (otherwise it installs on first use). |
 | `WATCH_FORMATS="md json"` | Output files per document: `md` (default), plus `json`, `html` or `txt`. |
 | `CUDA=cu126` | Force a PyTorch CUDA build (`cu126`, `cu128`, `cu130` or `cpu`) instead of picking it from the driver. |
@@ -91,7 +92,7 @@ Settings live in `~/.docling-rtx/config.env`, editable from the menu (Settings a
 | Drop folder | The `docling-watch` service: `~/docling/inbox` → `~/docling/outbox`. |
 | Web page | `docling-web` (Python standard library only) on `127.0.0.1:8080`, plus `docling-tunnel` (cloudflared) for the public link. |
 | Warm-up | A one-line test conversion that downloads Docling's models, so your first document starts right away. |
-| VLM engine | Only when used: vLLM in its own venv plus granite-docling-258M, sized to your card. It listens on `127.0.0.1:8000` only. |
+| VLM engine | Only when used: vLLM in its own venv plus granite-docling v2 (2B or 500M, chosen by VRAM), sized to your card. v2 needs vLLM's nightly build and NVIDIA driver 580+. On older drivers the original 258M runs on stable vLLM. It listens on `127.0.0.1:8000` only. |
 | Services | systemd units where systemd runs. Otherwise background processes with a restart loop, brought back at login. |
 
 </details>
@@ -122,4 +123,4 @@ Settings live in `~/.docling-rtx/config.env`, editable from the menu (Settings a
 
 ## Credits & license
 
-MIT, see [LICENSE](LICENSE). Built on [Docling](https://github.com/docling-project/docling) (MIT), [granite-docling-258M](https://huggingface.co/ibm-granite/granite-docling-258M) (Apache 2.0), [vLLM](https://github.com/vllm-project/vllm) (Apache 2.0) and [cloudflared](https://github.com/cloudflare/cloudflared) (Apache 2.0). Forked from [Summon](https://github.com/codyvolckmar/summon).
+MIT, see [LICENSE](LICENSE). Built on [Docling](https://github.com/docling-project/docling) (MIT), [granite-docling v2](https://huggingface.co/ibm-granite/granite-docling-v2-2b) and [258M](https://huggingface.co/ibm-granite/granite-docling-258M) (Apache 2.0), [vLLM](https://github.com/vllm-project/vllm) (Apache 2.0) and [cloudflared](https://github.com/cloudflare/cloudflared) (Apache 2.0). Forked from [Summon](https://github.com/codyvolckmar/summon).

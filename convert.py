@@ -10,9 +10,9 @@ Drop-folder mode (--watch): keep running, convert every new or changed file that
 
 Engines (--engine):
   standard  Docling's layout + table + OCR models on the GPU. Best for born-digital PDFs, Office files, HTML.
-  vlm       granite-docling-258M served by the local vLLM server (docling-setup.sh starts it). Fastest VLM option,
-            best for scans, formulas, code blocks and odd layouts.
-  local     granite-docling-258M loaded inside this process (transformers). No server needed, slower.
+  vlm       granite-docling (v2 2B/500M, or the original 258M) on the local vLLM server (docling-rtx start).
+            Fastest VLM option, best for scans, formulas, code blocks, handwriting and odd layouts.
+  local     granite-docling v2 loaded inside this process (transformers). No server needed.
 
 Examples:
   python convert.py ~/inbox                       # every supported file in ~/inbox -> ./out as Markdown
@@ -78,13 +78,35 @@ def target(out, rel, ext):
     return out / rel.parent / f"{rel.name}.{ext}"   # not with_suffix: "report.v2" must stay "report.v2.md"
 
 
-def server_ok(url):
+# Vision models: short name -> (Docling preset, Hugging Face repo = the name vLLM serves it under)
+VLM_MODELS = {
+    "v2-2b": ("granite_docling_v2_2b", "ibm-granite/granite-docling-v2-2b"),
+    "v2-500m": ("granite_docling_v2_500m", "ibm-granite/granite-docling-v2-500m"),
+    "258m": ("granite_docling", "ibm-granite/granite-docling-258M"),
+}
+
+
+def served_models(url):
+    """The model names the vLLM server answers to ([] if it doesn't answer). Never through http_proxy: it's local."""
     base = url.split("/v1/")[0]
-    try:   # never through http_proxy: the server is local
+    try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(base + "/v1/models", timeout=5) as r:
-            return r.status == 200
+            return [m["id"] for m in json.load(r).get("data", [])]
     except Exception:
-        return False
+        return []
+
+
+def local_vlm_model(choice):
+    """In-process engine, auto: the 2B on a GPU with 10 GB or more (it needs ~6 GB), else the 500M."""
+    if choice != "auto":
+        return choice
+    try:
+        import torch
+        if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory >= 10 * 2**30:
+            return "v2-2b"
+    except Exception:
+        pass
+    return "v2-500m"
 
 
 class Progress:
@@ -265,20 +287,31 @@ def _build_converter(a, progress=None):
     if a.engine == "vlm":
         from docling.datamodel.vlm_engine_options import ApiVlmEngineOptions
         from docling.models.inference_engines.vlm.base import VlmEngineType
-        if not server_ok(a.server):
-            sys.exit(f"No vLLM server answering at {a.server}. Start it: ./docling-setup.sh start "
+        served = served_models(a.server)
+        if not served:
+            sys.exit(f"No vLLM server answering at {a.server}. Start it: docling-rtx start "
                      f"(or use --engine standard / --engine local).")
+        # Use the preset of the model the server actually runs (so the two can't disagree)
+        key = next((k for k, (_, repo) in VLM_MODELS.items() if repo in served), None)
+        if key is None:
+            sys.exit(f"The vLLM server at {a.server} serves {served}, not a granite-docling model.")
+        if a.vlm_model not in ("auto", key):
+            print(f"Note: the vLLM server runs {key}, not {a.vlm_model}; using {key}.", flush=True)
+        preset, model_name = VLM_MODELS[key]
+        print(f"Vision model: {model_name} (vLLM)", flush=True)
         engine = ApiVlmEngineOptions(
             engine_type=VlmEngineType.API, url=a.server, timeout=a.timeout, concurrency=a.batch,
             # Keep granite-docling's tags: its output IS tags (<text>, <loc_..>), which are special tokens, and vLLM
             # strips special tokens by default, which leaves Docling an empty page (blank .md). The model card sets
             # this too; Docling's preset only does for in-process transformers.
-            params={"model": a.model, "skip_special_tokens": False, "include_stop_str_in_output": True})
-        vlm = VlmConvertOptions.from_preset("granite_docling", engine_options=engine)
+            params={"model": model_name, "skip_special_tokens": False, "include_stop_str_in_output": True})
+        vlm = VlmConvertOptions.from_preset(preset, engine_options=engine)
         settings.perf.page_batch_size = a.batch   # keep enough pages in flight to fill the server
         opts = VlmPipelineOptions(vlm_options=vlm, enable_remote_services=True, accelerator_options=accel)
-    else:  # local
-        vlm = VlmConvertOptions.from_preset("granite_docling")
+    else:  # local: in-process (transformers), no server
+        key = local_vlm_model(a.vlm_model)
+        print(f"Vision model: {VLM_MODELS[key][1]} (in-process)", flush=True)
+        vlm = VlmConvertOptions.from_preset(VLM_MODELS[key][0])
         opts = VlmPipelineOptions(vlm_options=vlm, accelerator_options=accel)
     if a.images:
         opts.generate_picture_images = True
@@ -294,8 +327,9 @@ def main():
     ap.add_argument("--to", action="append", choices=sorted(WRITERS), help="output format, repeatable (default: md)")
     ap.add_argument("--engine", choices=["standard", "vlm", "local"], default=os.environ.get("DOCLING_ENGINE", "standard"))
     ap.add_argument("--server", default=os.environ.get("DOCLING_VLM_URL", "http://127.0.0.1:8000/v1/chat/completions"))
-    ap.add_argument("--model", default=os.environ.get("DOCLING_VLM_MODEL", "ibm-granite/granite-docling-258M"),
-                    help="model name the server answers to (vLLM: the default)")
+    ap.add_argument("--vlm-model", choices=["auto", *VLM_MODELS], default=os.environ.get("DOCLING_VLM_MODEL", "auto"),
+                    help="vision model for --engine local (auto: v2-2b with 10 GB+ of VRAM, else v2-500m). "
+                         "--engine vlm uses whatever the vLLM server runs")
     ap.add_argument("--batch", type=int, default=int(os.environ.get("DOCLING_BATCH", "32")),
                     help="pages in flight / model batch size (RTX 5090: 64-128, 4090: 32-64, 12 GB: 16-32)")
     ap.add_argument("--timeout", type=float, default=300, help="seconds per page request (vlm engine)")

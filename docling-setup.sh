@@ -29,14 +29,19 @@
 #
 # Settings (environment or $DOCLING_HOME/config.env; the menu edits the file):
 #   DOCLING_HOME=~/.docling-rtx  PORT=8000  GPU_UTIL=auto  BATCH=auto  CUDA=auto (cu126|cu128|cu130|cpu)
+#   VLM_MODEL=auto|v2-2b|v2-500m|258m   vision model (granite-docling v2 needs vLLM nightly on the vlm engine)
 #   WEB_PORT=8080  WEB_PUBLIC=1 (direct link + key)  WEB_PUBLIC_PORT=  (set at install: curl ... | WEB_PORT=... bash)
 #   INBOX=~/docling/inbox  OUTBOX=~/docling/outbox  WATCH_ENGINE=standard|vlm|local  WATCH_FORMATS="md" (or "md json")
 #   DOCLING_GPU="RTX 4090:24564:575.64"   pretend this GPU (name:MB:driver), for --dry-run previews
 set -euo pipefail
 
-VERSION=1.4.5
-MODEL=ibm-granite/granite-docling-258M
-MODEL_REV=untied   # the model card's vLLM example loads this branch (untied embedding weights)
+VERSION=1.5.0
+# Vision models (VLM_MODEL): granite-docling v2 (IBM, Nov 2026: far more accurate, reads pictures, LaTeX, handwriting,
+# multilingual) in 2B and 500M, or the original 258M. v2 on vLLM needs vLLM's nightly build until a release has it.
+vlm_repo() {      # $1 = v2-2b | v2-500m | 258m
+  case $1 in v2-2b) echo ibm-granite/granite-docling-v2-2b ;; v2-500m) echo ibm-granite/granite-docling-v2-500m ;;
+    *) echo ibm-granite/granite-docling-258M ;; esac
+}
 DOCLING_HOME=${DOCLING_HOME:-$HOME/.docling-rtx}
 CONF=$DOCLING_HOME/config.env
 LOG=$DOCLING_HOME/install.log
@@ -71,7 +76,7 @@ need_whiptail() {   # minimal images (Docker, rented pods) don't ship it, and th
 wt() { whiptail --backtitle "Docling RTX setup $VERSION" "$@" 3>&1 1>&2 2>&3 </dev/tty; }
 
 load_conf() {   # environment beats config.env beats defaults
-  local p=${PORT:-} g=${GPU_UTIL:-} b=${BATCH:-} c=${CUDA:-} i=${INBOX:-} o=${OUTBOX:-} e=${WATCH_ENGINE:-} f=${WATCH_FORMATS:-} wh=${WEB_HOST:-} wp=${WEB_PORT:-} wpp=${WEB_PUBLIC_PORT:-} wt=${WEB_TUNNEL:-}
+  local p=${PORT:-} g=${GPU_UTIL:-} b=${BATCH:-} c=${CUDA:-} i=${INBOX:-} o=${OUTBOX:-} e=${WATCH_ENGINE:-} f=${WATCH_FORMATS:-} wh=${WEB_HOST:-} wp=${WEB_PORT:-} wpp=${WEB_PUBLIC_PORT:-} wt=${WEB_TUNNEL:-} vm=${VLM_MODEL:-}
   [ "${WEB_PUBLIC:-}" = 1 ] && wh=0.0.0.0   # WEB_PUBLIC=1: direct link with a key (e.g. at install)
   if [ -f "$CONF" ]; then
     . "$CONF"
@@ -84,12 +89,13 @@ load_conf() {   # environment beats config.env beats defaults
   INBOX=${i:-${INBOX:-$HOME/docling/inbox}} OUTBOX=${o:-${OUTBOX:-$HOME/docling/outbox}}
   WATCH_ENGINE=${e:-${WATCH_ENGINE:-standard}} WATCH_FORMATS=${f:-${WATCH_FORMATS:-md}}   # Markdown: what agents read best
   WEB_HOST=${wh:-${WEB_HOST:-127.0.0.1}} WEB_PORT=${wp:-${WEB_PORT:-8080}} WEB_PUBLIC_PORT=${wpp:-${WEB_PUBLIC_PORT:-}}
-  WEB_TUNNEL=${wt:-${WEB_TUNNEL:-1}}   # 1 = public https link through a Cloudflare quick tunnel (key required)
+  WEB_TUNNEL=${wt:-${WEB_TUNNEL:-1}}
+  VLM_MODEL=${vm:-${VLM_MODEL:-auto}}   # vision model: auto | v2-2b | v2-500m | 258m   # 1 = public https link through a Cloudflare quick tunnel (key required)
 }
 save_conf() {
   mkdir -p "$DOCLING_HOME"
-  printf 'CONF_VERSION=2\nPORT=%s\nGPU_UTIL=%s\nBATCH=%s\nCUDA=%s\nINBOX="%s"\nOUTBOX="%s"\nWATCH_ENGINE=%s\nWATCH_FORMATS="%s"\nWEB_HOST=%s\nWEB_PORT=%s\nWEB_PUBLIC_PORT=%s\nWEB_TUNNEL=%s\n' \
-    "$PORT" "$GPU_UTIL" "$BATCH" "$CUDA" "$INBOX" "$OUTBOX" "$WATCH_ENGINE" "$WATCH_FORMATS" "$WEB_HOST" "$WEB_PORT" "$WEB_PUBLIC_PORT" "$WEB_TUNNEL" > "$CONF"
+  printf 'CONF_VERSION=2\nPORT=%s\nGPU_UTIL=%s\nBATCH=%s\nCUDA=%s\nINBOX="%s"\nOUTBOX="%s"\nWATCH_ENGINE=%s\nWATCH_FORMATS="%s"\nWEB_HOST=%s\nWEB_PORT=%s\nWEB_PUBLIC_PORT=%s\nWEB_TUNNEL=%s\nVLM_MODEL=%s\n' \
+    "$PORT" "$GPU_UTIL" "$BATCH" "$CUDA" "$INBOX" "$OUTBOX" "$WATCH_ENGINE" "$WATCH_FORMATS" "$WEB_HOST" "$WEB_PORT" "$WEB_PUBLIC_PORT" "$WEB_TUNNEL" "$VLM_MODEL" > "$CONF"
 }
 
 # --- detection -------------------------------------------------------------------------------------------
@@ -129,6 +135,14 @@ gpu_util() {      # share of VRAM vLLM takes
   if [ "$WATCH_ENGINE" = vlm ]; then echo 0.85
   elif [ "${GPU_MB:-0}" -ge 10000 ]; then echo 0.5; else echo 0.7; fi
 }
+vllm_model() {   # the model the vLLM server runs (auto: 2B when its GPU share holds it, else 500M; 258M on old drivers)
+  detect_gpu
+  if [ "$VLM_MODEL" != auto ]; then echo "$VLM_MODEL"; return; fi
+  if [ "${DRIVER%%.*}" -lt 580 ] 2>/dev/null; then echo 258m; return; fi   # vLLM nightly's PyTorch needs driver 580+
+  local share; share=$(awk -v u="$(gpu_util)" -v m="${GPU_MB:-0}" 'BEGIN{print int(u*m)}')
+  if [ "$share" -ge 11000 ]; then echo v2-2b; else echo v2-500m; fi   # 2B: ~6 GB of weights + cache and activations
+}
+vllm_flavor() { case $(vllm_model) in v2-*) echo nightly ;; *) echo stable ;; esac; }
 uses_vlm() { [ "$WATCH_ENGINE" = vlm ] || [ "${WITH_VLM:-}" = 1 ]; }
 has_systemd() { [ -z "${DOCLING_NO_SYSTEMD:-}" ] && [ -d /run/systemd/system ] && have systemctl; }
 
@@ -198,7 +212,7 @@ step_docling() {
     say "Replacing torch +$have_build with +$flavor"; run uv pip uninstall -q torch torchvision
   fi
   # One command with --torch-backend: installing docling separately would pull PyPI's default torch build over this one.
-  run uv pip install -q --upgrade torch torchvision docling --torch-backend="$flavor"
+  run uv pip install -q --upgrade torch torchvision "docling>=2.156" "transformers>=5.23" --torch-backend="$flavor"
   unset VIRTUAL_ENV
   install_launchers
   [ "$DRY" = 1 ] && return
@@ -245,14 +259,26 @@ step_vllm() {
   if [ -f "$DOCLING_HOME/vllm/pyvenv.cfg" ] && ! grep -q "/uv/python/" "$DOCLING_HOME/vllm/pyvenv.cfg"; then
     say "Rebuilding the vLLM venv on uv's Python (the system Python has no C headers)"; run rm -rf "$DOCLING_HOME/vllm"
   fi
+  local flavor; flavor=$(vllm_flavor)
+  if [ -f "$DOCLING_HOME/vllm/.flavor" ] && [ "$(cat "$DOCLING_HOME/vllm/.flavor")" != "$flavor" ]; then
+    say "Switching vLLM to its $flavor build (for $(vllm_model))"; run rm -rf "$DOCLING_HOME/vllm"
+  fi
   [ -x "$DOCLING_HOME/vllm/bin/python" ] || run uv venv -q --managed-python --python 3.12 "$DOCLING_HOME/vllm"
-  VIRTUAL_ENV=$DOCLING_HOME/vllm run uv pip install -q --upgrade vllm --torch-backend=auto
-  [ "$DRY" = 1 ] || ok "vLLM $("$DOCLING_HOME/vllm/bin/python" -c 'import importlib.metadata as m;print(m.version("vllm"))')"
+  if [ "$flavor" = nightly ]; then   # granite-docling v2: per its model card, vLLM nightly + transformers 5.23.0
+    VIRTUAL_ENV=$DOCLING_HOME/vllm run uv pip install -q -U --pre vllm "transformers==5.23.0" \
+      --extra-index-url https://wheels.vllm.ai/nightly
+  else
+    VIRTUAL_ENV=$DOCLING_HOME/vllm run uv pip install -q --upgrade vllm --torch-backend=auto
+  fi
+  [ "$DRY" = 1 ] || { echo "$flavor" > "$DOCLING_HOME/vllm/.flavor"
+    ok "vLLM $("$DOCLING_HOME/vllm/bin/python" -c 'import importlib.metadata as m;print(m.version("vllm"))') ($flavor build)"; }
 }
 
 step_models() {
-  say "Downloading granite-docling-258M for vLLM"
-  run "$DOCLING_HOME/venv/bin/hf" download "$MODEL" --revision "$MODEL_REV" --quiet >/dev/null
+  say "Downloading $(vlm_repo "$(vllm_model)") for vLLM"
+  local m; m=$(vllm_model)
+  if [ "$m" = 258m ]; then run "$DOCLING_HOME/venv/bin/hf" download "$(vlm_repo 258m)" --revision untied --quiet >/dev/null
+  else run "$DOCLING_HOME/venv/bin/hf" download "$(vlm_repo "$m")" --quiet >/dev/null; fi
 }
 
 vllm_cmd() {
@@ -265,9 +291,22 @@ vllm_cmd() {
   elif [ "${GPU_MB:-0}" -lt 20000 ]; then seqs=128; fi
   # No bfloat16 before Ampere (GTX 16 / RTX 20 are compute 7.5): run in float16.
   if [ -n "$GPU_CC" ] && [ "${GPU_CC%%.*}" -lt 8 ]; then dtype=" --dtype half"; fi
-  echo "$DOCLING_HOME/vllm/bin/vllm serve $MODEL --revision $MODEL_REV --served-model-name $MODEL" \
-       "--host 127.0.0.1 --port $PORT --max-model-len 8192 --max-num-seqs $seqs --max-num-batched-tokens $tokens" \
-       "--enable-chunked-prefill --gpu-memory-utilization $(gpu_util)$dtype"
+  local m repo; m=$(vllm_model); repo=$(vlm_repo "$m")
+  if [ "$m" = 258m ]; then
+    echo "$DOCLING_HOME/vllm/bin/vllm serve $repo --revision untied --served-model-name $repo" \
+         "--host 127.0.0.1 --port $PORT --max-model-len 8192 --max-num-seqs $seqs --max-num-batched-tokens $tokens" \
+         "--enable-chunked-prefill --gpu-memory-utilization $(gpu_util)$dtype"
+  else
+    # granite-docling v2, its model card's settings: 32K context (big pages ~14K prompt tokens), one image per
+    # request, MTP speculative decoding (its own heads; same output, ~40% faster). Dict options use vLLM's dot
+    # notation (no JSON): this line also goes into a systemd unit, which would eat JSON's quotes.
+    local servers; servers=$(( $(nproc) / 4 )); [ "$servers" -lt 1 ] && servers=1; [ "$servers" -gt 8 ] && servers=8
+    [ "$seqs" -gt 256 ] && seqs=256
+    echo "$DOCLING_HOME/vllm/bin/vllm serve $repo --served-model-name $repo --model-impl transformers" \
+         "--host 127.0.0.1 --port $PORT --max-model-len 32768 --max-num-batched-tokens 16384 --max-num-seqs $seqs" \
+         "--limit-mm-per-prompt.image 1 --speculative-config.method mtp --speculative-config.num_speculative_tokens 3" \
+         "--api-server-count $servers --gpu-memory-utilization $(gpu_util)$dtype"
+  fi
 }
 
 write_unit() {   # $1 name, $2 description, $3 ExecStart, $4 extra [Unit] lines, $5 extra [Service] line
@@ -402,7 +441,7 @@ watch_cmd() {
   for f in $WATCH_FORMATS; do to="$to --to $f"; done
   echo "$DOCLING_HOME/venv/bin/python $DOCLING_HOME/convert.py --watch $INBOX -o $OUTBOX$to" \
        "--engine $WATCH_ENGINE --batch $(auto_batch) --server http://127.0.0.1:$PORT/v1/chat/completions" \
-       "--status-file $DOCLING_HOME/watch-status.json"
+       "--vlm-model $VLM_MODEL --status-file $DOCLING_HOME/watch-status.json"
 }
 step_watch() {
   say "Drop folder: $INBOX -> $OUTBOX ($WATCH_FORMATS, engine $WATCH_ENGINE)"
@@ -562,7 +601,14 @@ server_start() {
   [ -n "$DRIVER" ] || { warn "No NVIDIA GPU: the VLM server needs one."; return 1; }
   ensure_vlm || return 1
   rm -f "$DOCLING_HOME/vllm.off"
-  healthy && { ok "Already running on port $PORT"; return; }
+  local want; want=$(vlm_repo "$(vllm_model)")
+  if healthy; then   # running: fine if it serves the model we want, else restart it with the new one
+    if curl -fsS -m 3 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null | grep -q "\"$want\""; then
+      ok "Already running on port $PORT ($want)"; return
+    fi
+    say "vLLM runs another model: restarting it with $want"
+    if vllm_unit; then $SUDO systemctl stop $SERVICE; else server_kill; fi
+  fi
   vllm_pid_alive && server_kill   # an old one on another port (settings changed): never two vLLMs on one card
   say "Starting vLLM on 127.0.0.1:$PORT (first start takes a minute or two: CUDA graphs are compiled)"
   if vllm_unit; then
@@ -572,7 +618,7 @@ server_start() {
     echo $! > "$pidfile"
   fi
   for _ in $(seq 1 120); do
-    healthy && { ok "vLLM is up: http://127.0.0.1:$PORT/v1 (model $MODEL)"; return; }
+    healthy && { ok "vLLM is up: http://127.0.0.1:$PORT/v1 (model $(vlm_repo "$(vllm_model)"))"; return; }
     if ! vllm_unit && ! kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then break; fi
     sleep 5
   done
@@ -606,7 +652,8 @@ status() {
     "$DOCLING_HOME/venv/bin/python" -c 'import torch, importlib.metadata as m; print("Docling:  %s (torch %s, CUDA %s)" % (m.version("docling"), torch.__version__, torch.cuda.is_available()))' 2>/dev/null || echo "Docling:  broken install (rerun install)"
   else echo "Docling:  not installed"; fi
   [ -x "$DOCLING_HOME/vllm/bin/vllm" ] && echo "vLLM:     installed" || echo "vLLM:     not installed"
-  if healthy; then echo "Server:   UP   http://127.0.0.1:$PORT/v1  ($MODEL)"; else echo "Server:   down (port $PORT)"; fi
+  if healthy; then echo "Server:   UP   http://127.0.0.1:$PORT/v1  ($(vlm_repo "$(vllm_model)"))"; else echo "Server:   down (port $PORT, optional: only the vlm engine uses it)"; fi
+  echo "VLM:      VLM_MODEL=$VLM_MODEL -> vLLM would serve $(vllm_model); the in-process 'local' engine picks by VRAM"
   vllm_unit && echo "Service:  $SERVICE ($(systemctl is-enabled $SERVICE 2>/dev/null), starts on boot)"
   if watch_running; then echo "Watcher:  UP   $INBOX -> $OUTBOX ($WATCH_FORMATS, engine $WATCH_ENGINE)"
   else echo "Watcher:  down ($INBOX -> $OUTBOX)"; fi
@@ -677,7 +724,7 @@ install_steps() {   # $@ = steps
 # --- whiptail menu ---------------------------------------------------------------------------------------
 menu_settings() {
   local v
-  local old_web="$WEB_HOST:$WEB_PORT:$WEB_PUBLIC_PORT:$WEB_TUNNEL" old_vllm="$PORT:$GPU_UTIL"
+  local old_web="$WEB_HOST:$WEB_PORT:$WEB_PUBLIC_PORT:$WEB_TUNNEL" old_vllm="$PORT:$GPU_UTIL:$VLM_MODEL"
   v=$(wt --title "Web page port" --inputbox "Port the web page listens on (your GPU provider may give you one):" 9 70 "$WEB_PORT") && valid_port "$v" && WEB_PORT=$v
   v=$(wt --title "Web page access" --radiolist "How you reach the web page:" 13 78 3 \
       tunnel "public https link via Cloudflare, with a key (no open port needed)" "$([ "$WEB_TUNNEL" = 1 ] && echo ON || echo OFF)" \
@@ -692,6 +739,11 @@ menu_settings() {
     v=$(wt --title "Public port" --inputbox "If your provider maps port $WEB_PORT to a different public port, enter it.\nLeave empty if it's the same (detected now: $(public_port)):" 10 76 "$WEB_PUBLIC_PORT") &&
       { [ -z "$v" ] || valid_port "$v"; } && WEB_PUBLIC_PORT=$v
   fi
+  v=$(wt --title "Vision model" --radiolist "Model for the vlm and local engines (now: $VLM_MODEL):" 14 78 4 \
+      auto "v2 2B when it fits, else v2 500M (258M on drivers < 580 with vLLM)" "$([ "$VLM_MODEL" = auto ] && echo ON || echo OFF)" \
+      v2-2b "granite-docling v2 2B: most accurate (~6 GB VRAM)" "$([ "$VLM_MODEL" = v2-2b ] && echo ON || echo OFF)" \
+      v2-500m "granite-docling v2 500M: lighter and faster" "$([ "$VLM_MODEL" = v2-500m ] && echo ON || echo OFF)" \
+      258m "granite-docling 258M: the original (stable vLLM)" "$([ "$VLM_MODEL" = 258m ] && echo ON || echo OFF)") && VLM_MODEL=$v
   v=$(wt --title "vLLM port" --inputbox "Port for the vLLM server (localhost only, nothing outside needs it):" 9 70 "$PORT") && valid_port "$v" && PORT=$v
   v=$(wt --title "GPU memory" --inputbox "Share of GPU memory vLLM reserves (0.1-0.95), or auto (0.5; 0.7 under 10 GB).\n0.5 leaves room for the standard pipeline (drop folder) on the same card; 0.9 if you only use the vlm engine:" 12 76 "$GPU_UTIL") && GPU_UTIL=$v
   v=$(wt --title "Batch size" --inputbox "Pages in flight per conversion (auto = from VRAM: 64 for 32 GB, 32 for 24 GB, 16 below):" 10 70 "$BATCH") && BATCH=$v
@@ -702,8 +754,8 @@ menu_settings() {
       cu126 "CUDA 12.6 (driver >= 525)" "$([ "$CUDA" = cu126 ] && echo ON || echo OFF)" \
       cpu "CPU only" "$([ "$CUDA" = cpu ] && echo ON || echo OFF)") && CUDA=$v
   save_conf
-  if [ "$old_vllm" != "$PORT:$GPU_UTIL" ] && { vllm_unit || vllm_pid_alive; }; then
-    vllm_unit && step_service
+  if [ "$old_vllm" != "$PORT:$GPU_UTIL:$VLM_MODEL" ] && { vllm_unit || vllm_pid_alive; }; then
+    step_vllm; step_models; vllm_unit && step_service
     wt --yesno "vLLM settings changed. Restart vLLM now to apply them?" 8 60 && { server_start_restart; pause; }
   fi
   watch_apply || true
